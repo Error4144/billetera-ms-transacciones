@@ -60,6 +60,9 @@ export class FinanceController {
   @GrpcMethod(SERVICE, 'AdjustAccountBalance')
   adjustAccountBalance(req: Req, m: Metadata, c: Call) { return this.run(m, c, u => this.accounts.adjust(u, req)) }
 
+  @GrpcMethod(SERVICE, 'ListAccountAdjustments')
+  listAccountAdjustments(req: Req, m: Metadata, c: Call) { return this.run(m, c, u => this.accounts.listAdjustments(u, req)) }
+
   // Categorías
   @GrpcMethod(SERVICE, 'ListCategories')
   listCategories(req: Req, m: Metadata, c: Call) { return this.run(m, c, u => this.categories.list(u, req)) }

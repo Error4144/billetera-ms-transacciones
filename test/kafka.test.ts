@@ -25,7 +25,7 @@ let app: INestMicroservice
 let api: Client & { close(): void }
 let pool: Pool
 
-const waitFor = async <T>(check: () => Promise<T | undefined>, ms = 20_000): Promise<T> => {
+const waitFor = async <T>(check: () => Promise<T | undefined>, ms = 40_000): Promise<T> => {
   const end = Date.now() + ms
   while (Date.now() < end) {
     const value = await check()
@@ -55,6 +55,14 @@ test('Transacciones → Kafka: publica los hechos financieros para Notificacione
   const { categories } = await api.ListCategories({ type: 'CATEGORY_TYPE_EXPENSE' }, user)
   const movement = await api.CreateMovement({ type: 'MOVEMENT_TYPE_EXPENSE', accountId: account.id, amount: 250, date: today, categoryId: categories[0].id }, user)
 
+  // El servicio crea el tópico al conectarse a Kafka; se espera a que exista antes de leerlo.
+  const admin = kafka.admin()
+  await admin.connect()
+  try {
+    await waitFor(async () => (await admin.listTopics()).includes(settings.events.publishTopic))
+  } finally {
+    await admin.disconnect()
+  }
   // Un consumidor como el de Notificaciones lee el tópico.
   const received: any[] = []
   const consumer = kafka.consumer({ groupId: `notificaciones-${suffix}` })
@@ -78,6 +86,13 @@ test('Transacciones → Kafka: publica los hechos financieros para Notificacione
 test('Usuarios → Kafka → Transacciones: procesa UsuarioRegistrado una sola vez', { skip }, async () => {
   const user = newUser()
   const eventId = randomUUID()
+  const admin = kafka.admin()
+  await admin.connect()
+  try {
+    await waitFor(async () => (await admin.listTopics()).includes(settings.events.usersTopic))
+  } finally {
+    await admin.disconnect()
+  }
   const producer = kafka.producer({ createPartitioner: Partitioners.DefaultPartitioner })
   await producer.connect()
   const message = JSON.stringify({

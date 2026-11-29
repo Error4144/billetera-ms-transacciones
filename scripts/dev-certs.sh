@@ -31,4 +31,6 @@ leaf bff "URI:spiffe://billetera/bff-graphql" clientAuth
 leaf agente "URI:spiffe://billetera/ms-agente-mcp" clientAuth
 rm -f ca.srl
 chmod 600 ./*.key
+# Los contenedores corren como el usuario "node" (uid 1000): las llaves de servicio deben ser suyas.
+chown 1000:1000 server.key bff.key agente.key
 echo "Certificados creados en $OUT (válidos 30 días)"

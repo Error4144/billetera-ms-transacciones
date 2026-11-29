@@ -1,0 +1,95 @@
+# Agrega ms-transacciones al entorno del equipo sin modificar su compose.
+# Se usa JUNTO al compose de Usuarios, desde la carpeta billetera-ms-usuarios:
+#   docker --context desktop-linux compose -f compose.dev.yaml -f ../billetera-ms-transacciones/compose.integracion.yaml up -d --build --wait
+# Las rutas relativas se resuelven desde billetera-ms-usuarios (primer archivo).
+# Requiere los certificados de Transacciones: ../billetera-ms-transacciones/.local-certs
+# (ver deploy/k8s/README.md, paso 1).
+services:
+  postgres-transacciones:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_DB: billetera_transacciones
+      POSTGRES_USER: app_transacciones
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD}
+    volumes:
+      - transacciones-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U app_transacciones -d billetera_transacciones']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # Crea el tópico de hechos financieros antes de que alguien lo lea.
+  kafka-init-finanzas:
+    image: apache/kafka:4.3.2
+    entrypoint: [/opt/kafka/bin/kafka-topics.sh]
+    command: [--bootstrap-server, 'kafka:9092', --create, --if-not-exists, --topic, billetera.finanzas.eventos.v1, --partitions, '3', --replication-factor, '1']
+    environment:
+      KAFKA_HEAP_OPTS: -Xms64m -Xmx128m
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  ms-transacciones-migrar:
+    image: billetera-ms-transacciones:local
+    build: ../billetera-ms-transacciones
+    command: [node, dist/main.js, --migrate]
+    environment: &transacciones-env
+      GRPC_PORT: '50052'
+      IDENTITY_MODE: mtls
+      TRUSTED_CALLERS: spiffe://billetera/bff-graphql,spiffe://billetera/ms-agente-mcp
+      GRPC_TLS_CERT_FILE: /certs/server.crt
+      GRPC_TLS_KEY_FILE: /certs/server.key
+      GRPC_TLS_CA_FILE: /certs/ca.crt
+      TIME_ZONE: America/Santiago
+      POSTGRES_HOST: postgres-transacciones
+      POSTGRES_PORT: '5432'
+      POSTGRES_DB: billetera_transacciones
+      POSTGRES_USER: app_transacciones
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD}
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_TOPIC_EVENTOS: billetera.finanzas.eventos.v1
+      KAFKA_TOPIC_USUARIOS: ${KAFKA_USUARIOS_TOPIC:-billetera.usuarios.eventos.v1}
+      KAFKA_GROUP_ID: ms-transacciones
+    depends_on:
+      postgres-transacciones:
+        condition: service_healthy
+
+  ms-transacciones:
+    image: billetera-ms-transacciones:local
+    build: ../billetera-ms-transacciones
+    environment: *transacciones-env
+    volumes:
+      - ../billetera-ms-transacciones/.local-certs/server.crt:/certs/server.crt:ro
+      - ../billetera-ms-transacciones/.local-certs/server.key:/certs/server.key:ro
+      - ../billetera-ms-transacciones/.local-certs/ca.crt:/certs/ca.crt:ro
+    depends_on:
+      ms-transacciones-migrar:
+        condition: service_completed_successfully
+      kafka-init-finanzas:
+        condition: service_completed_successfully
+      # Tópico de Usuarios (lo crea el compose del equipo); Transacciones lo consume.
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, node, -e, "require('net').connect(50052,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  # El BFF recibe la dirección (ya estaba) y los certificados para hablar con Transacciones.
+  bff:
+    environment:
+      GRPC_TRANSACCIONES_TLS_CA_FILE: /transacciones-certs/ca.crt
+      GRPC_TRANSACCIONES_TLS_CERT_FILE: /transacciones-certs/bff.crt
+      GRPC_TRANSACCIONES_TLS_KEY_FILE: /transacciones-certs/bff.key
+    volumes:
+      - ../billetera-ms-transacciones/.local-certs/ca.crt:/transacciones-certs/ca.crt:ro
+      - ../billetera-ms-transacciones/.local-certs/bff.crt:/transacciones-certs/bff.crt:ro
+      - ../billetera-ms-transacciones/.local-certs/bff.key:/transacciones-certs/bff.key:ro
+    depends_on:
+      ms-transacciones:
+        condition: service_healthy
+
+volumes:
+  transacciones-data:

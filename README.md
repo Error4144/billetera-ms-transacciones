@@ -16,6 +16,19 @@ presupuestos, compromisos, ahorro e indicadores. Contrato:
 
 Kubernetes: [`deploy/k8s/README.md`](deploy/k8s/README.md).
 
+## Levantar todo junto (local, con Docker)
+
+[`compose.integracion.yaml`](compose.integracion.yaml) agrega Transacciones (con su
+PostgreSQL) al compose del equipo sin modificarlo. Requiere `.local-certs` de este repo
+(paso 1 de `deploy/k8s/README.md`) y las ramas `feat/13b-finanzas` del BFF y del frontend.
+Desde `billetera-ms-usuarios`:
+
+```powershell
+docker --context desktop-linux compose -f compose.dev.yaml -f ../billetera-ms-transacciones/compose.integracion.yaml up -d --build --wait
+```
+
+Prueba de punta a punta (desde `billetera-bff-graphql`): `node scripts/integration/test-finance.mjs`.
+
 ## Identidad (independiente de ms-usuarios)
 
 El servicio no valida sesiones. El llamador (BFF o Agente) valida la sesión en

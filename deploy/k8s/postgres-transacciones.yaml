@@ -1,0 +1,68 @@
+# Base de datos propia de ms-transacciones (cada microservicio tiene la suya).
+# La contraseña NO está aquí: se crea aparte con el Secret "transacciones-db"
+# (ver deploy/k8s/README.md).
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-transacciones
+  labels:
+    app: postgres-transacciones
+spec:
+  selector:
+    app: postgres-transacciones
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres-transacciones
+spec:
+  serviceName: postgres-transacciones
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres-transacciones
+  template:
+    metadata:
+      labels:
+        app: postgres-transacciones
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17.12-bookworm
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: billetera_transacciones
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: transacciones-db, key: usuario }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: transacciones-db, key: contrasena }
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: datos
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: [sh, -c, 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }
+  # Disco persistente: los datos sobreviven aunque el pod se reinicie.
+  volumeClaimTemplates:
+    - metadata:
+        name: datos
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi

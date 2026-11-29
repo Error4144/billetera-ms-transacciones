@@ -4,6 +4,10 @@
 !tsconfig.json
 !src/
 !src/**
+!proto/
+!proto/**
+!migrations/
+!migrations/**
 **/.env
 **/.env.*
 **/*.key

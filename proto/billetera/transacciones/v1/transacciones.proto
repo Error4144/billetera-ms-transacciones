@@ -33,6 +33,7 @@ service FinanceService {
   // Solo si la cuenta no tiene movimientos; si tiene, FAILED_PRECONDITION.
   rpc DeleteAccount(DeleteRequest) returns (google.protobuf.Empty);
   rpc AdjustAccountBalance(AdjustAccountBalanceRequest) returns (AccountAdjustment);
+  rpc ListAccountAdjustments(ListAccountAdjustmentsRequest) returns (ListAccountAdjustmentsResponse);
 
   // Categorías
   rpc ListCategories(ListCategoriesRequest) returns (ListCategoriesResponse);
@@ -196,6 +197,17 @@ message AccountAdjustment {
   int64 actual_balance = 6;
   int64 difference = 7;
   Account account = 8; // Cuenta con su nueva versión.
+}
+
+message ListAccountAdjustmentsRequest {
+  string account_id = 1; // Vacío = todas las cuentas.
+  PageRequest page = 2;
+}
+
+message ListAccountAdjustmentsResponse {
+  repeated AccountAdjustment adjustments = 1; // Sin el campo account.
+  string next_page_token = 2;
+  int32 total = 3;
 }
 
 // ---------- Categorías ----------

@@ -180,6 +180,24 @@ export class AccountsService {
     })
   }
 
+  async listAdjustments(userId: string, req: { accountId?: unknown; page?: PageInput }) {
+    const { limit, offset } = readPage(req.page, 100)
+    const accountId = v.optionalUuid(req.accountId, 'La cuenta')
+    const where = 'WHERE usuario_id = $1 AND ($2::UUID IS NULL OR cuenta_id = $2)'
+    const { rows } = await this.pool.query<{ id: string; cuenta_id: string; fecha: string; motivo: string; saldo_anterior: string; saldo_real: string; diferencia: string }>(
+      `SELECT id, cuenta_id, fecha, motivo, saldo_anterior, saldo_real, diferencia FROM ajustes_cuenta ${where}
+       ORDER BY fecha DESC, creado_en DESC, id LIMIT $3 OFFSET $4`, [userId, accountId, limit, offset])
+    const count = await this.pool.query<{ total: string }>(`SELECT count(*) AS total FROM ajustes_cuenta ${where}`, [userId, accountId])
+    const total = Number(count.rows[0].total)
+    return {
+      adjustments: rows.map(row => ({
+        id: row.id, accountId: row.cuenta_id, date: row.fecha, reason: row.motivo, previousBalance: row.saldo_anterior,
+        actualBalance: row.saldo_real, difference: row.diferencia, account: null,
+      })),
+      nextPageToken: nextToken(offset, limit, total), total,
+    }
+  }
+
   // Comprueba que la cuenta exista, esté activa y abierta en la fecha indicada.
   async requireActive(db: Db, userId: string, id: string, date: string, message = 'Selecciona una cuenta activa.') {
     const { rows } = await db.query<{ estado: string; abierta_el: string }>(

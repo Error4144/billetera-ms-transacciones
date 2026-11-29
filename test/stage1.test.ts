@@ -130,6 +130,10 @@ describe('cuentas', () => {
     const adj = await api.AdjustAccountBalance({ accountId: acc.id, previousBalance: 1000, date: today, actualBalance: 800, reason: 'Conteo' }, user)
     assert.equal(adj.difference, '-200')
     assert.equal(adj.account.currentBalance, '800')
+    const listed = await api.ListAccountAdjustments({}, user)
+    assert.equal(listed.total, 1)
+    assert.equal(listed.adjustments[0].difference, '-200')
+    assert.equal((await api.ListAccountAdjustments({}, newUser())).total, 0)
   })
 })
 

@@ -68,6 +68,9 @@ services:
         condition: service_completed_successfully
       kafka-init-finanzas:
         condition: service_completed_successfully
+      # Tópico de Usuarios (lo crea el compose del equipo); Transacciones lo consume.
+      kafka-init:
+        condition: service_completed_successfully
     healthcheck:
       test: [CMD, node, -e, "require('net').connect(50052,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
       interval: 5s

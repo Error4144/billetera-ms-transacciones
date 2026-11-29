@@ -10,7 +10,8 @@ import "google/protobuf/timestamp.proto";
 //
 // Reglas comunes:
 // - Identidad: el llamador (BFF o Agente) valida la sesión con ms-usuarios y
-//   envía el UUID del usuario en el metadato "x-billetera-user-id". El servicio
+//   envía el UUID del usuario en el metadato "x-user-id" (opcional:
+//   "x-correlation-id", UUID). El servicio
 //   solo lo acepta si el certificado TLS del llamador está en la lista de
 //   llamadores confiables (por defecto spiffe://billetera/bff-graphql y
 //   spiffe://billetera/ms-agente-mcp). Ningún mensaje lleva user_id.
@@ -606,7 +607,7 @@ message CategoryAmount {
 }
 
 message DashboardSummary {
-  int64 total_balance = 1;  // Suma de cuentas activas.
+  int64 total_balance = 1;  // Suma de todas las cuentas (igual que el frontend).
   int64 reserved = 2;       // Total reservado en metas.
   int64 free_balance = 3;   // total_balance - reserved.
   int64 income = 4;         // Del período, sin transferencias.

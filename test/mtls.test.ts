@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { startServer } from '../src/server'
-import { connect, newUser, rejectsWith, testSettings } from './helpers'
+import { connect, newUser, rejectsWith, resetDatabase, testSettings } from './helpers'
 
 // Certificados de prueba generados con openssl en una carpeta temporal.
 // Si openssl no está instalado (común en Windows), estas pruebas se omiten; el CI sí las corre.
@@ -42,7 +42,11 @@ const ca = hasOpenssl ? readFileSync(join(dir, 'ca.crt')) : Buffer.alloc(0)
 const clientCreds = (name: string) =>
   credentials.createSsl(ca, readFileSync(join(dir, `${name}.key`)), readFileSync(join(dir, `${name}.crt`)))
 
-before(async () => { if (hasOpenssl) app = await startServer(settings, '127.0.0.1') })
+before(async () => {
+  if (!hasOpenssl) return
+  await resetDatabase(settings)
+  app = await startServer(settings, '127.0.0.1')
+})
 after(async () => { await app?.close(); rmSync(dir, { recursive: true, force: true }) })
 
 test('el BFF con certificado válido puede llamar', { skip: !hasOpenssl && 'openssl no está instalado' }, async () => {

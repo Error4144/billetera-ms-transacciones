@@ -11,6 +11,27 @@ export interface TransactionSettings {
   timeZone: string
   postgres: PoolConfig
   kafka: KafkaConfig
+  events: {
+    enabled: boolean
+    createTopics: boolean
+    publishTopic: string
+    usersTopic: string
+    groupId: string
+  }
+}
+
+function bool(raw: string | undefined, key: string, fallback: boolean) {
+  const value = raw?.trim().toLowerCase()
+  if (!value) return fallback
+  if (value === 'true') return true
+  if (value === 'false') return false
+  throw new Error(`${key} debe ser true o false`)
+}
+
+function topic(raw: string | undefined, fallback: string, key: string) {
+  const value = raw?.trim() || fallback
+  if (!/^[a-zA-Z0-9._-]{1,200}$/.test(value)) throw new Error(`${key} no es un nombre de tópico válido`)
+  return value
 }
 
 function required(env: NodeJS.ProcessEnv, key: string) {
@@ -42,6 +63,10 @@ export function readSettings(env: NodeJS.ProcessEnv): TransactionSettings {
   if (identityMode === 'insecure-dev' && env.NODE_ENV === 'production') {
     throw new Error('IDENTITY_MODE=insecure-dev no se permite con NODE_ENV=production')
   }
+  const brokers = required(env, 'KAFKA_BROKERS').split(',').map(broker => broker.trim())
+  if (brokers.some(broker => !/^[a-z0-9.-]+:\d{1,5}$/i.test(broker))) {
+    throw new Error('KAFKA_BROKERS debe contener direcciones host:puerto separadas por coma')
+  }
   const trustedCallers = (env.TRUSTED_CALLERS?.trim()
     || 'spiffe://billetera/bff-graphql,spiffe://billetera/ms-agente-mcp')
     .split(',').map(item => item.trim()).filter(Boolean)
@@ -72,6 +97,13 @@ export function readSettings(env: NodeJS.ProcessEnv): TransactionSettings {
     kafka: {
       clientId: 'ms-transacciones',
       brokers: required(env, 'KAFKA_BROKERS').split(',').map(broker => broker.trim()),
+    },
+    events: {
+      enabled: bool(env.KAFKA_ENABLED, 'KAFKA_ENABLED', true),
+      createTopics: bool(env.KAFKA_CREATE_TOPICS, 'KAFKA_CREATE_TOPICS', true),
+      publishTopic: topic(env.KAFKA_TOPIC_EVENTOS, 'billetera.finanzas.eventos.v1', 'KAFKA_TOPIC_EVENTOS'),
+      usersTopic: topic(env.KAFKA_TOPIC_USUARIOS, 'billetera.usuarios.eventos.v1', 'KAFKA_TOPIC_USUARIOS'),
+      groupId: topic(env.KAFKA_GROUP_ID, 'ms-transacciones', 'KAFKA_GROUP_ID'),
     },
   }
 }

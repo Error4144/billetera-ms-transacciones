@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { after, before, describe, test } from 'node:test'
 import { todayIn } from '../src/grpc/validation'
 import { startServer } from '../src/server'
-import { connect, newUser, rejectsWith, resetDatabase, testSettings, type Client } from './helpers'
+import { connect, newUser, rejectsWith, resetDatabase, testPool, testSettings, type Client } from './helpers'
 
 const settings = testSettings()
 const today = todayIn(settings.timeZone)
@@ -35,6 +35,24 @@ async function category(user: string, type: 'gasto' | 'ingreso') {
 describe('identidad', () => {
   test('rechaza llamadas sin usuario', async () => {
     await rejectsWith(api.ListAccounts({}), status.UNAUTHENTICATED)
+  })
+
+  test('usa la convención del BFF: x-user-id y x-correlation-id', async () => {
+    const user = newUser()
+    // El nombre antiguo ya no identifica al usuario.
+    await rejectsWith(api.ListAccounts({}, undefined, { 'x-billetera-user-id': user }), status.UNAUTHENTICATED)
+    await rejectsWith(api.ListAccounts({}, user, { 'x-correlation-id': 'no-es-uuid' }), status.INVALID_ARGUMENT, /correlation/)
+    const correlation = randomUUID()
+    const acc = await account(user, 0)
+    await api.CreateMovement({ type: 'MOVEMENT_TYPE_INCOME', accountId: acc.id, amount: 5, date: today, categoryId: await category(user, 'ingreso') },
+      user, { 'x-correlation-id': correlation })
+    const pool = testPool(settings)
+    try {
+      const { rows } = await pool.query('SELECT correlacion_id FROM outbox_eventos WHERE usuario_id = $1', [user])
+      assert.deepEqual(rows.map(row => row.correlacion_id), [correlation])
+    } finally {
+      await pool.end()
+    }
   })
 
   test('un usuario no ve ni modifica cuentas de otro', async () => {
@@ -187,9 +205,5 @@ describe('movimientos', () => {
     assert.equal(edited.classification, 'MICRO_EXPENSE_CLASSIFICATION_DISPENSABLE')
     await api.DeleteMovement({ id: ids[0], expectedVersion: edited.version }, user)
     assert.equal((await api.GetAccount({ id: a.id }, user)).currentBalance, String(10_000 - 101 - 102))
-  })
-
-  test('las etapas siguientes aún responden UNIMPLEMENTED', async () => {
-    await rejectsWith(api.ListBudgets({}, newUser()), status.UNIMPLEMENTED)
   })
 })

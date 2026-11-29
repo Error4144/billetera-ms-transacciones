@@ -1,0 +1,118 @@
+# ms-transacciones en Kubernetes.
+# - Recibe gRPC del BFF y del Agente MCP en ms-transacciones:50052 (TLS mutuo).
+# - Publica hechos financieros en Kafka (billetera.finanzas.eventos.v1) para Notificaciones.
+# - Consume eventos de Usuarios desde Kafka (billetera.usuarios.eventos.v1).
+# Requiere: Service "kafka" (k8s/kafka.yaml), postgres-transacciones.yaml y los
+# Secrets "transacciones-db" y "transacciones-tls" (ver deploy/k8s/README.md).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ms-transacciones-config
+data:
+  GRPC_PORT: "50052"
+  IDENTITY_MODE: mtls
+  TRUSTED_CALLERS: spiffe://billetera/bff-graphql,spiffe://billetera/ms-agente-mcp
+  GRPC_TLS_CERT_FILE: /certs/server.crt
+  GRPC_TLS_KEY_FILE: /certs/server.key
+  GRPC_TLS_CA_FILE: /certs/ca.crt
+  TIME_ZONE: America/Santiago
+  POSTGRES_HOST: postgres-transacciones
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: billetera_transacciones
+  KAFKA_BROKERS: kafka:9092
+  KAFKA_ENABLED: "true"
+  KAFKA_CREATE_TOPICS: "true"
+  KAFKA_TOPIC_EVENTOS: billetera.finanzas.eventos.v1
+  KAFKA_TOPIC_USUARIOS: billetera.usuarios.eventos.v1
+  KAFKA_GROUP_ID: ms-transacciones
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ms-transacciones
+  labels:
+    app: ms-transacciones
+spec:
+  selector:
+    app: ms-transacciones
+  ports:
+    - name: grpc
+      port: 50052
+      targetPort: 50052
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ms-transacciones
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ms-transacciones
+  template:
+    metadata:
+      labels:
+        app: ms-transacciones
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      # Antes de arrancar, aplica las migraciones pendientes (repetirlo no cambia nada).
+      initContainers:
+        - name: migrar
+          image: billetera-ms-transacciones:local
+          imagePullPolicy: IfNotPresent
+          args: [node, dist/main.js, --migrate]
+          envFrom:
+            - configMapRef: { name: ms-transacciones-config }
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: transacciones-db, key: usuario }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: transacciones-db, key: contrasena }
+          volumeMounts:
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+      containers:
+        - name: ms-transacciones
+          image: billetera-ms-transacciones:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 50052
+          envFrom:
+            - configMapRef: { name: ms-transacciones-config }
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: transacciones-db, key: usuario }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: transacciones-db, key: contrasena }
+          volumeMounts:
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+          readinessProbe:
+            tcpSocket: { port: 50052 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: 50052 }
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 384Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      volumes:
+        - name: certs
+          secret:
+            secretName: transacciones-tls
+            defaultMode: 0440

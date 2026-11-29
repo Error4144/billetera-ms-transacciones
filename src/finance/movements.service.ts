@@ -8,8 +8,10 @@ import { DATABASE_POOL, TRANSACTION_SETTINGS } from '../infrastructure/infrastru
 import type { TransactionSettings } from '../infrastructure/settings'
 import { AccountsService } from './accounts.service'
 import { assertBalances } from './balances'
+import { BudgetsService } from './budgets.service'
 import { CategoriesService } from './categories.service'
 import { idempotent, nextToken, readPage, timestamp, writeAs, type Db, type PageInput } from './db'
+import { emit } from './events'
 
 interface MovementRow {
   id: string; tipo: 'gasto' | 'ingreso' | 'transferencia'; cuenta_id: string; monto: string; fecha: string
@@ -42,7 +44,20 @@ export class MovementsService {
     @Inject(TRANSACTION_SETTINGS) private readonly settings: TransactionSettings,
     private readonly accounts: AccountsService,
     private readonly categories: CategoriesService,
+    private readonly budgets: BudgetsService,
   ) {}
+
+  // Datos del evento para Notificaciones (sin descripción libre del usuario).
+  private eventData(row: MovementRow) {
+    return {
+      movimientoId: row.id, tipo: row.tipo, monto: row.monto, fecha: row.fecha, cuentaId: row.cuenta_id,
+      cuentaDestinoId: row.cuenta_destino_id, categoriaId: row.categoria_id, compromisoId: row.compromiso_id,
+    }
+  }
+
+  private budgetTargets(...rows: Array<{ tipo: string; categoria_id: string | null; fecha: string }>) {
+    return rows.filter(row => row.tipo === 'gasto').map(row => ({ categoryId: row.categoria_id, period: row.fecha.slice(0, 7) }))
+  }
 
   private today() { return v.todayIn(this.settings.timeZone) }
 
@@ -98,21 +113,22 @@ export class MovementsService {
   }
 
   // Validaciones que dependen de la base (cuentas activas, categoría compatible, fechas).
-  async validate(db: Db, userId: string, draft: MovementDraft, existing?: MovementRow) {
+  async validate(db: Db, userId: string, draft: MovementDraft, existing?: MovementRow, retainedCategoryId?: string | null) {
     if (draft.date > this.today()) throw invalid('La fecha debe ser hoy o anterior.')
     await this.accounts.requireActive(db, userId, draft.accountId, draft.date)
     if (draft.type === 'transferencia') {
       if (draft.destinationId === draft.accountId) throw invalid('Selecciona una cuenta activa distinta del origen.')
       await this.accounts.requireActive(db, userId, draft.destinationId!, draft.date, 'Selecciona una cuenta activa distinta del origen.')
     } else {
-      const retained = existing?.tipo === draft.type ? existing.categoria_id : null
+      const retained = existing?.tipo === draft.type ? existing.categoria_id : (retainedCategoryId ?? null)
       await this.categories.requireUsable(db, userId, draft.categoryId!, draft.type, retained)
     }
   }
 
   // Inserta dentro de una transacción existente (también lo usan los compromisos).
-  async insert(db: Db, userId: string, draft: MovementDraft, commitmentId: string | null = null) {
-    await this.validate(db, userId, draft)
+  // retainedCategoryId: al confirmar un compromiso se acepta su categoría aunque esté archivada.
+  async insert(db: Db, userId: string, draft: MovementDraft, commitmentId: string | null = null, retainedCategoryId: string | null = null) {
+    await this.validate(db, userId, draft, undefined, retainedCategoryId)
     const id = randomUUID()
     await db.query(
       `INSERT INTO movimientos (id, usuario_id, tipo, cuenta_id, monto, fecha, descripcion, categoria_id,
@@ -122,7 +138,10 @@ export class MovementsService {
         draft.destinationId, draft.classification, commitmentId])
     await assertBalances(db, [draft.accountId, ...(draft.destinationId ? [draft.destinationId] : [])], draft.date,
       draft.type === 'transferencia' ? draft.accountId : null)
-    return this.load(db, userId, id)
+    const row = await this.load(db, userId, id)
+    await emit(db, userId, 'MovimientoRegistrado', 'Movimiento', id, this.eventData(row))
+    await this.budgets.refreshAlerts(db, userId, this.budgetTargets(row))
+    return row
   }
 
   async create(userId: string, req: Record<string, unknown>) {
@@ -154,7 +173,10 @@ export class MovementsService {
         .filter((item): item is string => Boolean(item))
       const from = existing.fecha < draft.date ? existing.fecha : draft.date
       await assertBalances(db, affected, from, draft.type === 'transferencia' ? draft.accountId : null)
-      return toMovement(await this.load(db, userId, id))
+      const row = await this.load(db, userId, id)
+      await emit(db, userId, 'MovimientoActualizado', 'Movimiento', id, this.eventData(row))
+      await this.budgets.refreshAlerts(db, userId, this.budgetTargets(existing, row))
+      return toMovement(row)
     })
   }
 
@@ -168,6 +190,8 @@ export class MovementsService {
       await db.query('DELETE FROM movimientos WHERE usuario_id = $1 AND id = $2', [userId, id])
       const affected = [existing.cuenta_id, existing.cuenta_destino_id].filter((item): item is string => Boolean(item))
       await assertBalances(db, affected, existing.fecha)
+      await emit(db, userId, 'MovimientoEliminado', 'Movimiento', id, this.eventData(existing))
+      await this.budgets.refreshAlerts(db, userId, this.budgetTargets(existing))
     })
     return {}
   }

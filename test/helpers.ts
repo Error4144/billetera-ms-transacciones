@@ -17,6 +17,7 @@ export function testSettings(overrides: NodeJS.ProcessEnv = {}): TransactionSett
     POSTGRES_USER: process.env.POSTGRES_USER ?? 'app_tx',
     POSTGRES_PASSWORD: process.env.POSTGRES_PASSWORD ?? 'prueba-local',
     KAFKA_BROKERS: 'kafka:9092',
+    KAFKA_ENABLED: 'false',
     IDENTITY_MODE: 'insecure-dev',
     GRPC_PORT: String(40000 + Math.floor(Math.random() * 20000)),
     ...overrides,
@@ -38,15 +39,16 @@ export async function resetDatabase(settings: TransactionSettings) {
 const definition = loadSync(PROTO_FILE, { keepCase: false, longs: String, enums: String, defaults: true, oneofs: true, includeDirs: [PROTO_ROOT] })
 const proto = loadPackageDefinition(definition) as any
 
-export type Client = Record<string, (req: object, user?: string) => Promise<any>>
+export type Client = Record<string, (req: object, user?: string, extra?: Record<string, string>) => Promise<any>>
 
 export function connect(port: number, creds: ChannelCredentials = credentials.createInsecure(), options: object = {}): Client & { close(): void } {
   const raw = new proto.billetera.transacciones.v1.FinanceService(`localhost:${port}`, creds, options)
   const client: any = { close: () => raw.close() }
   for (const method of Object.keys(proto.billetera.transacciones.v1.FinanceService.service)) {
-    client[method] = (req: object, user?: string) => new Promise((resolve, reject) => {
+    client[method] = (req: object, user?: string, extra: Record<string, string> = {}) => new Promise((resolve, reject) => {
       const metadata = new Metadata()
-      if (user) metadata.set('x-billetera-user-id', user)
+      if (user) metadata.set('x-user-id', user)
+      for (const [key, value] of Object.entries(extra)) metadata.set(key, value)
       raw[method](req, metadata, { deadline: Date.now() + 10_000 }, (err: ServiceError | null, res: unknown) => err ? reject(err) : resolve(res))
     })
   }
@@ -54,6 +56,17 @@ export function connect(port: number, creds: ChannelCredentials = credentials.cr
 }
 
 export const newUser = () => randomUUID()
+
+export function testPool(settings: TransactionSettings) {
+  return new Pool(settings.postgres)
+}
+
+// Primer día del mes siguiente / mes siguiente en formato AAAA-MM.
+export function nextMonth(today: string) {
+  const [y, m] = today.split('-').map(Number)
+  const index = y * 12 + m
+  return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, '0')}`
+}
 
 export async function rejectsWith(promise: Promise<unknown>, code: number, message?: RegExp) {
   try {

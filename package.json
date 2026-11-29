@@ -2,11 +2,17 @@
   "name": "billetera-ms-transacciones",
   "version": "0.1.0",
   "private": true,
-  "engines": { "node": ">=22.12.0" },
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "build": "tsc",
-    "typecheck": "tsc --noEmit",
-    "check:config": "node --env-file=.env dist/main.js"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "pretest": "node -e \"require('fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json",
+    "test": "node --test --test-concurrency=1 \"dist-test/test/**/*.test.js\"",
+    "migrate": "node --env-file=.env dist/main.js --migrate",
+    "check:config": "node --env-file=.env dist/main.js --check-config",
+    "start": "node dist/main.js"
   },
   "dependencies": {
     "@grpc/grpc-js": "1.14.7",

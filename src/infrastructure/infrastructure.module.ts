@@ -1,41 +1,28 @@
-import { Module } from '@nestjs/common'
-import type { KafkaConfig } from 'kafkajs'
-import type { PoolConfig } from 'pg'
+import { Global, Inject, Module, type DynamicModule, type OnApplicationShutdown } from '@nestjs/common'
+import { Pool } from 'pg'
+import type { TransactionSettings } from './settings'
 
 export const TRANSACTION_SETTINGS = Symbol('TRANSACTION_SETTINGS')
+export const DATABASE_POOL = Symbol('DATABASE_POOL')
 
-function required(env: NodeJS.ProcessEnv, key: string) {
-  const value = env[key]
-  if (!value?.trim()) throw new Error(`Falta ${key}`)
-  return value
-}
+@Global()
+@Module({})
+export class InfrastructureModule implements OnApplicationShutdown {
+  static forRoot(settings: TransactionSettings): DynamicModule {
+    return {
+      module: InfrastructureModule,
+      providers: [
+        { provide: TRANSACTION_SETTINGS, useValue: settings },
+        // El pool no abre conexiones hasta la primera consulta.
+        { provide: DATABASE_POOL, useFactory: () => new Pool(settings.postgres) },
+      ],
+      exports: [TRANSACTION_SETTINGS, DATABASE_POOL],
+    }
+  }
 
-function port(raw: string, key: string) {
-  const value = Number(raw)
-  if (!/^[1-9]\d{0,4}$/.test(raw) || value > 65535) throw new Error(`${key} debe ser un puerto válido`)
-  return value
-}
+  constructor(@Inject(DATABASE_POOL) private readonly pool: Pool) {}
 
-function readSettings(env: NodeJS.ProcessEnv) {
-  return {
-    grpcPort: port(env.GRPC_PORT ?? '50052', 'GRPC_PORT'),
-    usuariosAddress: required(env, 'GRPC_USUARIOS_ADDRESS'),
-    postgres: {
-      host: required(env, 'POSTGRES_HOST'),
-      port: port(env.POSTGRES_PORT ?? '5432', 'POSTGRES_PORT'),
-      database: required(env, 'POSTGRES_DB'),
-      user: required(env, 'POSTGRES_USER'),
-      password: required(env, 'POSTGRES_PASSWORD'),
-    } satisfies PoolConfig,
-    kafka: {
-      clientId: 'ms-transacciones',
-      brokers: required(env, 'KAFKA_BROKERS').split(',').map(broker => broker.trim()),
-    } satisfies KafkaConfig,
+  async onApplicationShutdown() {
+    await this.pool.end()
   }
 }
-
-@Module({
-  providers: [{ provide: TRANSACTION_SETTINGS, useFactory: () => readSettings(process.env) }],
-  exports: [TRANSACTION_SETTINGS],
-})
-export class InfrastructureModule {}

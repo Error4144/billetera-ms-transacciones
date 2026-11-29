@@ -1,0 +1,619 @@
+syntax = "proto3";
+
+package billetera.transacciones.v1;
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+// BORRADOR 13-B: revisar con el equipo (13-A) antes de implementar.
+// Fuente: tipos del frontend (src/features/*) y GRAPHQL_INTEGRATION_PLAN.md.
+//
+// Reglas comunes:
+// - Identidad: el llamador (BFF o Agente) valida la sesión con ms-usuarios y
+//   envía el UUID del usuario en el metadato "x-billetera-user-id". El servicio
+//   solo lo acepta si el certificado TLS del llamador está en la lista de
+//   llamadores confiables (por defecto spiffe://billetera/bff-graphql y
+//   spiffe://billetera/ms-agente-mcp). Ningún mensaje lleva user_id.
+// - Montos: pesos CLP enteros (int64), igual que ms-usuarios. Sin decimales.
+// - Fechas de calendario: texto "AAAA-MM-DD". Instantes: Timestamp.
+// - Editar o borrar exige expected_version; las respuestas devuelven version.
+// - Listas: page_size (máximo 100) y page_token; devuelven next_page_token.
+// - idempotency_key: el BFF genera un UUID por intento del usuario; repetir la
+//   misma clave devuelve el resultado original sin duplicar el efecto.
+// - Errores: INVALID_ARGUMENT, NOT_FOUND, ALREADY_EXISTS,
+//   FAILED_PRECONDITION (versión o estado no válido), UNAUTHENTICATED.
+service FinanceService {
+  // Cuentas
+  rpc ListAccounts(ListAccountsRequest) returns (ListAccountsResponse);
+  rpc GetAccount(GetByIdRequest) returns (Account);
+  rpc CreateAccount(CreateAccountRequest) returns (Account);
+  rpc UpdateAccount(UpdateAccountRequest) returns (Account);
+  rpc ChangeAccountStatus(ChangeAccountStatusRequest) returns (Account);
+  // Solo si la cuenta no tiene movimientos; si tiene, FAILED_PRECONDITION.
+  rpc DeleteAccount(DeleteRequest) returns (google.protobuf.Empty);
+  rpc AdjustAccountBalance(AdjustAccountBalanceRequest) returns (AccountAdjustment);
+
+  // Categorías
+  rpc ListCategories(ListCategoriesRequest) returns (ListCategoriesResponse);
+  rpc CreateCategory(CreateCategoryRequest) returns (Category);
+  rpc UpdateCategory(UpdateCategoryRequest) returns (Category);
+  rpc ChangeCategoryStatus(ChangeCategoryStatusRequest) returns (Category);
+  rpc DeleteCategory(DeleteRequest) returns (google.protobuf.Empty);
+
+  // Movimientos (gasto, ingreso, transferencia)
+  rpc ListMovements(ListMovementsRequest) returns (ListMovementsResponse);
+  rpc GetMovement(GetByIdRequest) returns (Movement);
+  // Una transferencia mueve saldo entre dos cuentas en una sola transacción
+  // de base de datos y no cuenta como ingreso ni gasto.
+  rpc CreateMovement(CreateMovementRequest) returns (Movement);
+  rpc UpdateMovement(UpdateMovementRequest) returns (Movement);
+  rpc DeleteMovement(DeleteRequest) returns (google.protobuf.Empty);
+  rpc ClassifyMicroExpenses(ClassifyMicroExpensesRequest) returns (ClassifyMicroExpensesResponse);
+
+  // Presupuestos
+  rpc ListBudgets(ListBudgetsRequest) returns (ListBudgetsResponse);
+  rpc GetBudget(GetByIdRequest) returns (Budget);
+  rpc CreateBudget(CreateBudgetRequest) returns (Budget);
+  rpc UpdateBudget(UpdateBudgetRequest) returns (Budget);
+  rpc DeleteBudget(DeleteRequest) returns (google.protobuf.Empty);
+  // Copia atómica: se copian todos o ninguno.
+  rpc DuplicateBudgets(DuplicateBudgetsRequest) returns (ListBudgetsResponse);
+
+  // Compromisos (cobros y pagos programados)
+  rpc ListCommitments(ListCommitmentsRequest) returns (ListCommitmentsResponse);
+  rpc GetCommitment(GetByIdRequest) returns (Commitment);
+  rpc CreateCommitment(CreateCommitmentRequest) returns (Commitment);
+  rpc UpdateCommitment(UpdateCommitmentRequest) returns (Commitment);
+  // Confirmar crea el movimiento asociado en la misma transacción.
+  rpc ConfirmCommitment(ConfirmCommitmentRequest) returns (Commitment);
+  rpc CancelCommitment(CancelCommitmentRequest) returns (Commitment);
+
+  // Ahorro (metas y reservas; reservar no crea movimientos de dinero)
+  rpc ListSavingsGoals(ListSavingsGoalsRequest) returns (ListSavingsGoalsResponse);
+  rpc GetSavingsGoal(GetByIdRequest) returns (SavingsGoal);
+  rpc CreateSavingsGoal(CreateSavingsGoalRequest) returns (SavingsGoal);
+  rpc UpdateSavingsGoal(UpdateSavingsGoalRequest) returns (SavingsGoal);
+  rpc ChangeSavingsGoalStatus(ChangeSavingsGoalStatusRequest) returns (SavingsGoal);
+  rpc ReserveSavings(SavingsReservationRequest) returns (SavingsOperation);
+  rpc ReleaseSavings(SavingsReservationRequest) returns (SavingsOperation);
+  rpc ListSavingsOperations(ListSavingsOperationsRequest) returns (ListSavingsOperationsResponse);
+
+  // Indicadores
+  rpc GetDashboardSummary(DashboardSummaryRequest) returns (DashboardSummary);
+}
+
+// ---------- Comunes ----------
+
+message GetByIdRequest {
+  string id = 1;
+}
+
+message DeleteRequest {
+  string id = 1;
+  int64 expected_version = 2;
+}
+
+message PageRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+}
+
+message DateRange {
+  string from = 1; // "AAAA-MM-DD", inclusive. Vacío = sin límite.
+  string to = 2;   // "AAAA-MM-DD", inclusive. Vacío = sin límite.
+}
+
+enum RecordStatus {
+  RECORD_STATUS_UNSPECIFIED = 0;
+  RECORD_STATUS_ACTIVE = 1;   // "activa"
+  RECORD_STATUS_ARCHIVED = 2; // "archivada"
+}
+
+// ---------- Cuentas ----------
+
+enum AccountType {
+  ACCOUNT_TYPE_UNSPECIFIED = 0;
+  ACCOUNT_TYPE_CASH = 1;     // "efectivo"
+  ACCOUNT_TYPE_CHECKING = 2; // "corriente"
+  ACCOUNT_TYPE_VISTA = 3;    // "vista"
+  ACCOUNT_TYPE_SAVINGS = 4;  // "ahorro"
+  ACCOUNT_TYPE_DIGITAL = 5;  // "digital"
+  ACCOUNT_TYPE_OTHER = 6;    // "otra"
+}
+
+message Account {
+  string id = 1;
+  string name = 2;
+  AccountType type = 3;
+  string currency = 4; // "CLP"
+  int64 initial_balance = 5;
+  int64 current_balance = 6; // Calculado por el servicio.
+  int64 reserved_amount = 7; // Reservado en metas de ahorro.
+  string color = 8;
+  string icon = 9; // Mismo valor que el tipo: efectivo, corriente, vista...
+  string description = 10;
+  string opened_on = 11; // "AAAA-MM-DD"
+  RecordStatus status = 12;
+  google.protobuf.Timestamp created_at = 13;
+  int64 version = 14;
+}
+
+message ListAccountsRequest {
+  PageRequest page = 1;
+  RecordStatus status = 2; // UNSPECIFIED = todas.
+}
+
+message ListAccountsResponse {
+  repeated Account accounts = 1;
+  string next_page_token = 2;
+  int32 total = 3;
+}
+
+message CreateAccountRequest {
+  string name = 1;
+  AccountType type = 2;
+  int64 initial_balance = 3;
+  string color = 4;
+  string icon = 5;
+  string description = 6;
+  string opened_on = 7; // Vacío = hoy. No puede ser futura.
+}
+
+message UpdateAccountRequest {
+  string id = 1;
+  int64 expected_version = 2;
+  string name = 3;
+  AccountType type = 4;
+  string color = 5;
+  string icon = 6;
+  string description = 7;
+}
+
+message ChangeAccountStatusRequest {
+  string id = 1;
+  int64 expected_version = 2;
+  RecordStatus status = 3;
+}
+
+// previous_balance es el saldo que vio el usuario en esa fecha; si cambió,
+// responde FAILED_PRECONDITION para que confirme de nuevo.
+message AdjustAccountBalanceRequest {
+  string account_id = 1;
+  int64 previous_balance = 2;
+  string date = 3;
+  int64 actual_balance = 4;
+  string reason = 5;
+  string idempotency_key = 6;
+}
+
+message AccountAdjustment {
+  string id = 1;
+  string account_id = 2;
+  string date = 3;
+  string reason = 4;
+  int64 previous_balance = 5;
+  int64 actual_balance = 6;
+  int64 difference = 7;
+  Account account = 8; // Cuenta con su nueva versión.
+}
+
+// ---------- Categorías ----------
+
+enum CategoryType {
+  CATEGORY_TYPE_UNSPECIFIED = 0;
+  CATEGORY_TYPE_INCOME = 1;  // "ingreso"
+  CATEGORY_TYPE_EXPENSE = 2; // "gasto"
+}
+
+message Category {
+  string id = 1;
+  string name = 2;
+  CategoryType type = 3;
+  string icon = 4;  // tag, food, transit, home, health, leisure, work, savings
+  string color = 5; // "#RRGGBB"
+  string description = 6;
+  RecordStatus status = 7;
+  bool built_in = 8; // Categoría creada automáticamente al iniciar.
+  bool in_use = 9;   // Tiene movimientos o presupuestos.
+  google.protobuf.Timestamp created_at = 10;
+  int64 version = 11;
+}
+
+message ListCategoriesRequest {
+  CategoryType type = 1;   // UNSPECIFIED = todas.
+  RecordStatus status = 2; // UNSPECIFIED = todas.
+}
+
+message ListCategoriesResponse {
+  repeated Category categories = 1;
+}
+
+message CreateCategoryRequest {
+  string name = 1;
+  CategoryType type = 2;
+  string icon = 3;
+  string color = 4;
+  string description = 5;
+}
+
+message UpdateCategoryRequest {
+  string id = 1;
+  int64 expected_version = 2;
+  string name = 3;
+  string icon = 4;
+  string color = 5;
+  string description = 6;
+}
+
+message ChangeCategoryStatusRequest {
+  string id = 1;
+  int64 expected_version = 2;
+  RecordStatus status = 3;
+}
+
+// ---------- Movimientos ----------
+
+enum MovementType {
+  MOVEMENT_TYPE_UNSPECIFIED = 0;
+  MOVEMENT_TYPE_EXPENSE = 1;  // "gasto"
+  MOVEMENT_TYPE_INCOME = 2;   // "ingreso"
+  MOVEMENT_TYPE_TRANSFER = 3; // "transferencia"
+}
+
+enum MicroExpenseClassification {
+  MICRO_EXPENSE_CLASSIFICATION_UNSPECIFIED = 0;
+  MICRO_EXPENSE_CLASSIFICATION_AUTOMATIC = 1;    // "automatica"
+  MICRO_EXPENSE_CLASSIFICATION_NECESSARY = 2;    // "necesario"
+  MICRO_EXPENSE_CLASSIFICATION_DISPENSABLE = 3;  // "prescindible"
+  MICRO_EXPENSE_CLASSIFICATION_EXCLUDED = 4;     // "excluido"
+}
+
+message Movement {
+  string id = 1;
+  MovementType type = 2;
+  string account_id = 3;
+  int64 amount = 4; // Siempre positivo; el tipo indica el sentido.
+  string date = 5;
+  string description = 6;
+  string category_id = 7;    // Gasto e ingreso. Vacío en transferencia.
+  string destination_id = 8; // Solo transferencia.
+  MicroExpenseClassification classification = 9; // Solo gasto.
+  string commitment_id = 10; // Si nació al confirmar un compromiso.
+  google.protobuf.Timestamp created_at = 11;
+  int64 version = 12;
+}
+
+message ListMovementsRequest {
+  PageRequest page = 1;
+  DateRange range = 2;
+  MovementType type = 3; // UNSPECIFIED = todos.
+  string account_id = 4;
+  string category_id = 5;
+  string search = 6;     // Texto en la descripción.
+}
+
+message ListMovementsResponse {
+  repeated Movement movements = 1;
+  string next_page_token = 2;
+  int32 total = 3;
+}
+
+message CreateMovementRequest {
+  MovementType type = 1;
+  string account_id = 2;
+  int64 amount = 3;
+  string date = 4;
+  string description = 5;
+  string category_id = 6;
+  string destination_id = 7;
+  MicroExpenseClassification classification = 8;
+  string idempotency_key = 9;
+}
+
+message UpdateMovementRequest {
+  string id = 1;
+  int64 expected_version = 2;
+  MovementType type = 3;
+  string account_id = 4;
+  int64 amount = 5;
+  string date = 6;
+  string description = 7;
+  string category_id = 8;
+  string destination_id = 9;
+  MicroExpenseClassification classification = 10;
+}
+
+message ClassifyMicroExpensesRequest {
+  repeated string movement_ids = 1; // Solo gastos del usuario.
+  MicroExpenseClassification classification = 2;
+}
+
+message ClassifyMicroExpensesResponse {
+  repeated Movement movements = 1;
+}
+
+// ---------- Presupuestos ----------
+
+message Budget {
+  string id = 1;
+  string category_id = 2; // Categoría de gasto.
+  string period = 3;      // Mes "AAAA-MM".
+  int64 limit = 4;
+  int32 warning_threshold = 5; // Porcentaje 1-100 para la alerta.
+  string description = 6;
+  int64 spent = 7;             // Calculado por el servicio.
+  int64 version = 8;
+}
+
+message ListBudgetsRequest {
+  string period = 1; // "AAAA-MM". Vacío = todos.
+}
+
+message ListBudgetsResponse {
+  repeated Budget budgets = 1;
+}
+
+message CreateBudgetRequest {
+  string category_id = 1;
+  string period = 2;
+  int64 limit = 3;
+  int32 warning_threshold = 4;
+  string description = 5;
+}
+
+message UpdateBudgetRequest {
+  string id = 1;
+  int64 expected_version = 2;
+  int64 limit = 3;
+  int32 warning_threshold = 4;
+  string description = 5;
+}
+
+message DuplicateBudgetsRequest {
+  repeated string budget_ids = 1;
+  string target_period = 2; // "AAAA-MM"
+  string idempotency_key = 3;
+}
+
+// ---------- Compromisos ----------
+
+enum CommitmentType {
+  COMMITMENT_TYPE_UNSPECIFIED = 0;
+  COMMITMENT_TYPE_RECEIPT = 1; // "cobro"
+  COMMITMENT_TYPE_PAYMENT = 2; // "pago"
+}
+
+enum CommitmentStatus {
+  COMMITMENT_STATUS_UNSPECIFIED = 0;
+  COMMITMENT_STATUS_PENDING = 1;   // "pendiente"
+  COMMITMENT_STATUS_CONFIRMED = 2; // "confirmado"
+  COMMITMENT_STATUS_CANCELLED = 3; // "cancelado"
+}
+
+message Commitment {
+  string id = 1;
+  CommitmentType type = 2;
+  string name = 3;
+  int64 amount = 4;
+  string currency = 5; // "CLP"
+  string account_id = 6;
+  string category_id = 7;
+  string due_date = 8;
+  string original_due_date = 9;
+  string notes = 10;
+  CommitmentStatus status = 11;
+  string movement_id = 12;    // Solo confirmado.
+  string effective_date = 13; // Solo confirmado.
+  google.protobuf.Timestamp confirmed_at = 14;
+  google.protobuf.Timestamp cancelled_at = 15;
+  google.protobuf.Timestamp created_at = 16;
+  int64 version = 17;
+}
+
+message ListCommitmentsRequest {
+  PageRequest page = 1;
+  DateRange due = 2;
+  CommitmentType type = 3;
+  CommitmentStatus status = 4;
+  bool only_overdue = 5;
+  string account_id = 6;
+  string category_id = 7;
+  string search = 8;
+}
+
+message ListCommitmentsResponse {
+  repeated Commitment commitments = 1;
+  string next_page_token = 2;
+  int32 total = 3;
+}
+
+message CreateCommitmentRequest {
+  CommitmentType type = 1;
+  string name = 2;
+  int64 amount = 3;
+  string account_id = 4;
+  string category_id = 5;
+  string due_date = 6;
+  string notes = 7;
+}
+
+message UpdateCommitmentRequest {
+  string id = 1;
+  int64 expected_version = 2;
+  string name = 3;
+  int64 amount = 4;
+  string account_id = 5;
+  string category_id = 6;
+  string due_date = 7;
+  string notes = 8;
+}
+
+message ConfirmCommitmentRequest {
+  string id = 1;
+  int64 expected_version = 2;
+  string effective_date = 3;
+  string idempotency_key = 4;
+}
+
+message CancelCommitmentRequest {
+  string id = 1;
+  int64 expected_version = 2;
+}
+
+// ---------- Ahorro ----------
+
+enum SavingsGoalStatus {
+  SAVINGS_GOAL_STATUS_UNSPECIFIED = 0;
+  SAVINGS_GOAL_STATUS_IN_PROGRESS = 1; // "en-progreso"
+  SAVINGS_GOAL_STATUS_PAUSED = 2;      // "pausada"
+  SAVINGS_GOAL_STATUS_REACHED = 3;     // "alcanzada"
+  SAVINGS_GOAL_STATUS_FINISHED = 4;    // "finalizada"
+  SAVINGS_GOAL_STATUS_CANCELLED = 5;   // "cancelada"
+}
+
+enum SavingsGoalAction {
+  SAVINGS_GOAL_ACTION_UNSPECIFIED = 0;
+  SAVINGS_GOAL_ACTION_PAUSE = 1;  // "pausar"
+  SAVINGS_GOAL_ACTION_RESUME = 2; // "reactivar"
+  SAVINGS_GOAL_ACTION_FINISH = 3; // "finalizar"
+  SAVINGS_GOAL_ACTION_CANCEL = 4; // "cancelar"
+}
+
+message SavingsGoal {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  int64 target = 4;
+  string target_date = 5;
+  int64 monthly_plan = 6; // 0 = sin plan mensual.
+  string template = 7;    // "emergencia", "viajes", "personal", etc.
+  string icon = 8;
+  string color = 9;
+  string currency = 10;   // "CLP"
+  SavingsGoalStatus status = 11;
+  int64 reserved = 12;    // Calculado por el servicio.
+  string created_on = 13;
+  string reached_on = 14;
+  string closed_on = 15;
+  google.protobuf.Timestamp created_at = 16;
+  int64 version = 17;
+}
+
+message ListSavingsGoalsRequest {
+  SavingsGoalStatus status = 1; // UNSPECIFIED = todas.
+}
+
+message ListSavingsGoalsResponse {
+  repeated SavingsGoal goals = 1;
+}
+
+message CreateSavingsGoalRequest {
+  string name = 1;
+  string description = 2;
+  int64 target = 3;
+  string target_date = 4;
+  int64 monthly_plan = 5;
+  string template = 6;
+  string icon = 7;
+  string color = 8;
+  // Aporte inicial opcional (initial_amount = 0 si no hay).
+  string initial_account_id = 9;
+  int64 initial_amount = 10;
+  string idempotency_key = 11;
+}
+
+message UpdateSavingsGoalRequest {
+  string id = 1;
+  int64 expected_version = 2;
+  string name = 3;
+  string description = 4;
+  int64 target = 5;
+  string target_date = 6;
+  int64 monthly_plan = 7;
+  string icon = 8;
+  string color = 9;
+}
+
+message ChangeSavingsGoalStatusRequest {
+  string id = 1;
+  int64 expected_version = 2;
+  SavingsGoalAction action = 3;
+}
+
+// La reserva no puede superar el saldo libre de la cuenta (saldo - reservado).
+message SavingsReservationRequest {
+  string goal_id = 1;
+  string account_id = 2;
+  string date = 3;
+  int64 amount = 4;
+  string description = 5;
+  string idempotency_key = 6;
+}
+
+enum SavingsOperationType {
+  SAVINGS_OPERATION_TYPE_UNSPECIFIED = 0;
+  SAVINGS_OPERATION_TYPE_CONTRIBUTION = 1; // "aporte"
+  SAVINGS_OPERATION_TYPE_RELEASE = 2;      // "liberacion"
+}
+
+message SavingsOperation {
+  string id = 1;
+  string goal_id = 2;
+  string account_id = 3;
+  SavingsOperationType type = 4;
+  string date = 5;
+  int64 amount = 6;
+  string description = 7;
+  google.protobuf.Timestamp recorded_at = 8;
+  SavingsGoal goal = 9; // Meta con su nueva versión.
+}
+
+message ListSavingsOperationsRequest {
+  string goal_id = 1; // Vacío = todas las metas.
+  PageRequest page = 2;
+}
+
+message ListSavingsOperationsResponse {
+  repeated SavingsOperation operations = 1;
+  string next_page_token = 2;
+  int32 total = 3;
+}
+
+// ---------- Indicadores ----------
+
+enum SummaryPeriod {
+  SUMMARY_PERIOD_UNSPECIFIED = 0;
+  SUMMARY_PERIOD_MONTH = 1;   // "Este mes"
+  SUMMARY_PERIOD_QUARTER = 2; // "Últimos 3 meses"
+  SUMMARY_PERIOD_YEAR = 3;    // "Este año"
+}
+
+message DashboardSummaryRequest {
+  SummaryPeriod period = 1;
+}
+
+message ChartPoint {
+  string date = 1;
+  int64 balance = 2;
+  int64 income = 3;
+  int64 expense = 4;
+  int64 savings = 5;
+}
+
+message CategoryAmount {
+  string category_id = 1;
+  int64 amount = 2;
+}
+
+message DashboardSummary {
+  int64 total_balance = 1;  // Suma de cuentas activas.
+  int64 reserved = 2;       // Total reservado en metas.
+  int64 free_balance = 3;   // total_balance - reserved.
+  int64 income = 4;         // Del período, sin transferencias.
+  int64 expense = 5;        // Del período, sin transferencias.
+  int64 net = 6;            // income - expense.
+  repeated ChartPoint points = 7;
+  repeated CategoryAmount expenses_by_category = 8;
+  int32 pending_commitments = 9;
+  int32 overdue_commitments = 10;
+}

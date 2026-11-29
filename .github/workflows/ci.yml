@@ -13,6 +13,17 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: billetera_transacciones_test
+          POSTGRES_USER: app_tx
+          POSTGRES_PASSWORD: prueba-ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U app_tx -d billetera_transacciones_test"
+          --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v6
         with:
@@ -26,6 +37,14 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - name: Validar configuración de ejemplo
-        run: node --env-file=.env.example dist/main.js
+        run: node --env-file=.env.example dist/main.js --check-config
+      - name: Pruebas con PostgreSQL real
+        run: npm test
+        env:
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: '5432'
+          POSTGRES_DB: billetera_transacciones_test
+          POSTGRES_USER: app_tx
+          POSTGRES_PASSWORD: prueba-ci
       - name: Construir imagen de verificación
         run: docker build --tag billetera-ms-transacciones:ci .

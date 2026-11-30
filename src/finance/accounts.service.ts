@@ -166,8 +166,8 @@ export class AccountsService {
       if (account.estado !== 'activa') throw precondition('Reactiva la cuenta para registrar un ajuste.')
       if (date < account.abierta_el || date > this.today()) throw invalid('Elige una fecha entre la apertura y hoy.')
       const previous = await balanceOn(db, accountId, date)
-      if (previous !== seen) throw precondition('El saldo cambió. Revisa la diferencia y vuelve a confirmar.')
-      if (actual === previous) throw invalid('El saldo real debe ser distinto del saldo registrado.')
+      if (previous !== BigInt(seen)) throw precondition('El saldo cambió. Revisa la diferencia y vuelve a confirmar.')
+      if (BigInt(actual) === previous) throw invalid('El saldo real debe ser distinto del saldo registrado.')
       const id = randomUUID()
       await db.query(
         `INSERT INTO ajustes_cuenta (id, usuario_id, cuenta_id, fecha, motivo, saldo_anterior, saldo_real)
@@ -175,7 +175,7 @@ export class AccountsService {
       await assertBalances(db, [accountId], date)
       return {
         id, accountId, date, reason, previousBalance: String(previous), actualBalance: String(actual),
-        difference: String(actual - previous), account: toAccount(await this.load(db, userId, accountId)),
+        difference: String(BigInt(actual) - previous), account: toAccount(await this.load(db, userId, accountId)),
       }
     })
   }

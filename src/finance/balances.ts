@@ -36,7 +36,7 @@ export async function assertBalances(db: Db, accountIds: Iterable<string>, from:
 
 export async function balanceOn(db: Db, accountId: string, day: string) {
   const { rows } = await db.query<{ saldo: string }>('SELECT saldo_en($1, $2::DATE)::TEXT AS saldo', [accountId, day])
-  return Number(rows[0].saldo)
+  return BigInt(rows[0].saldo)
 }
 
 export async function reservedOn(db: Db, accountId: string, day: string) {

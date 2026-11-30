@@ -12,6 +12,8 @@ export const alreadyExists = (message: string) => fail(status.ALREADY_EXISTS, me
 export const unauthenticated = (message: string) => fail(status.UNAUTHENTICATED, message)
 export const permissionDenied = (message: string) => fail(status.PERMISSION_DENIED, message)
 export const aborted = (message: string) => fail(status.ABORTED, message)
+export const idempotencyConflict = (message: string, legacy = false) =>
+  fail(status.ALREADY_EXISTS, `${legacy ? 'IDEMPOTENCY_LEGACY_KEY' : 'IDEMPOTENCY_CONFLICT'}: ${message}`)
 
 export const staleVersion = (what: string) =>
   precondition(`${what} cambió mientras la editabas. Vuelve a abrirla e inténtalo de nuevo.`)

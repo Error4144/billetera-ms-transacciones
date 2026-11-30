@@ -1,0 +1,51 @@
+Etapa 13C.4A — Huella semántica y atomicidad de CreateMovement
+
+Base: 41a49a4. Rama: feat/13c4a-idempotencia. Checkout main sin modificaciones nuevas.
+
+Antes se recuperaba respuesta por usuario/clave sin comparar el input. Una petición
+con clave repetida y otro monto parecía exitosa. La UI además podía cambiar la
+clave al reintentar (ver documentación del frontend).
+
+Representación canónica: objeto de orden explícito schema=CreateMovement:v1,
+type, accountId, destinationId, amount entero, date de negocio, categoryId,
+description recortada, classification normalizada y commitmentId=null. CreateMovement
+manual no admite referencias a compromisos; su confirmación es otra operación.
+UUID en minúsculas, campos no aplicables null y clasificación de gasto por defecto
+automatica. SHA-256 del JSON UTF-8. Excluye clave, identidad/correlación de transporte,
+tiempos técnicos, sesión y campos ignorados por el contrato.
+No alterar esta representación v1 sin diseñar compatibilidad con huellas existentes.
+
+db.idempotent mantiene la transacción y bloqueo advisory por usuario existentes.
+Bajo ese mismo bloqueo consulta la clave, compara operación/huella o ejecuta la
+escritura. Movimiento, validación de saldo, eventos outbox, resultado JSONB y huella
+se confirman juntos. Un rollback revierte todos esos efectos. La PK(usuario_id,clave)
+es la restricción final. Misma clave por otro usuario es independiente; una misma
+clave por otro tipo de operación del mismo usuario no se reutiliza.
+El replay devuelve la respuesta original incluso si el movimiento fue editado
+después: no reconstruye ni altera su resultado ni genera otro evento.
+
+Migración NUEVA 000003_idempotencia_movimientos.sql: columna nullable
+solicitud_sha256, CHECK hexadecimal 64 caracteres. Las migraciones 000001/000002
+no cambian. No borra ni reconstruye movimientos ni claves históricas.
+Para CreateMovement con clave histórica/huella NULL responde ALREADY_EXISTS con
+IDEMPOTENCY_LEGACY_KEY. Contenido diferente responde IDEMPOTENCY_CONFLICT.
+No reintentar esos conflictos automáticamente con una clave nueva.
+
+Compatibilidad: las otras operaciones idempotentes conservan el comportamiento
+previo; aún no tienen huella semántica. gRPC mantiene opcional la clave por
+compatibilidad con consumidores existentes. SIN clave no hay garantía de replay:
+todo consumidor que reintente un alta debe enviarla. El BFF actualizado la exige
+para todas sus altas públicas. No afirmar que esta etapa cubre llamadas gRPC sin
+clave ni operaciones financieras distintas a CreateMovement.
+
+Pruebas nuevas test/idempotency.test.ts: 12 llamadas concurrentes idénticas,
+concurrentes con contenido distinto, normalización, cambios semánticos, dos dueños,
+cuentas ajenas, fallo forzado de outbox con rollback y reintento, claves históricas,
+igualdad del resultado y una sola fila/evento/clave. Se ejecutan además las suites
+existentes, incluida mTLS y Kafka real en Linux, con base billetera_transacciones_test.
+
+Antes de migrar la base sintética se guardó backups/transacciones-before.dump en
+el directorio de integración. Restauración comprobada en otra base nueva: 7
+movimientos, versiones 000001/000002 y nominal 450000 CLP. Nunca restaurar encima
+de una base compartida ni eliminar volúmenes del demo. Ver ../../INFORME_13C4A.txt
+para despliegue, evidencias, recuperación y limitación del historial 13C.3 ausente.

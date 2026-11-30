@@ -147,7 +147,12 @@ export class MovementsService {
   async create(userId: string, req: Record<string, unknown>) {
     const draft = this.draft(req)
     return idempotent(this.pool, userId, req.idempotencyKey, 'CreateMovement', v.normalizeName,
-      async db => toMovement(await this.insert(db, userId, draft)))
+      async db => toMovement(await this.insert(db, userId, draft)), {
+        schema: 'CreateMovement:v1', type: draft.type, accountId: draft.accountId,
+        destinationId: draft.destinationId, amount: draft.amount, date: draft.date,
+        categoryId: draft.categoryId, description: draft.description,
+        classification: draft.classification, commitmentId: null,
+      })
   }
 
   async update(userId: string, req: Record<string, unknown>) {

@@ -1,5 +1,6 @@
 import { types, type Pool, type PoolClient } from 'pg'
-import { invalid } from '../grpc/errors'
+import { createHash } from 'node:crypto'
+import { invalid, idempotencyConflict } from '../grpc/errors'
 import { uuid } from '../grpc/validation'
 
 // DATE como texto AAAA-MM-DD (sin conversión de zona horaria). BIGINT ya llega como texto.
@@ -66,38 +67,29 @@ export function writeAs<T>(pool: Pool, userId: string, normalize: (name: string)
 export async function idempotent<T extends object>(
   pool: Pool, userId: string, rawKey: unknown, operation: string,
   normalize: (name: string) => string, run: (db: Db) => Promise<T>,
+  semanticRequest?: object,
 ): Promise<T> {
   if (rawKey === undefined || rawKey === null || rawKey === '') return writeAs(pool, userId, normalize, run)
   const key = uuid(rawKey, 'La clave de idempotencia')
-  const previous = async () => {
-    const { rows } = await pool.query<{ operacion: string; respuesta: T }>(
-      'SELECT operacion, respuesta FROM claves_idempotencia WHERE usuario_id = $1 AND clave = $2', [userId, key])
-    if (!rows.length) return null
-    if (rows[0].operacion !== operation) throw invalid('La clave de idempotencia ya se usó en otra operación.')
-    return rows[0].respuesta
-  }
-  const found = await previous()
-  if (found) return found
-  try {
-    return await writeAs(pool, userId, normalize, async db => {
-      const again = await db.query('SELECT 1 FROM claves_idempotencia WHERE usuario_id = $1 AND clave = $2', [userId, key])
-      if (again.rowCount) throw new RetryIdempotent()
-      const result = await run(db)
-      await db.query(
-        'INSERT INTO claves_idempotencia (usuario_id, clave, operacion, respuesta) VALUES ($1, $2, $3, $4)',
-        [userId, key, operation, JSON.stringify(result)])
-      return result
-    })
-  } catch (error) {
-    if (error instanceof RetryIdempotent) {
-      const stored = await previous()
-      if (stored) return stored
+  // The caller supplies an explicitly ordered, normalized domain object (v1).
+  // Never hash raw protobuf/GraphQL input or correlation/session metadata.
+  const fingerprint = semanticRequest === undefined ? null : createHash('sha256').update(JSON.stringify(semanticRequest)).digest('hex')
+  return writeAs(pool, userId, normalize, async db => {
+    const { rows } = await db.query<{ operacion: string; respuesta: T; solicitud_sha256: string | null }>(
+      'SELECT operacion, respuesta, solicitud_sha256 FROM claves_idempotencia WHERE usuario_id = $1 AND clave = $2', [userId, key])
+    if (rows.length) {
+      if (rows[0].operacion !== operation) throw fingerprint ? idempotencyConflict('La clave ya pertenece a otra operación.') : invalid('La clave ya pertenece a otra operación.')
+      if (fingerprint && !rows[0].solicitud_sha256) throw idempotencyConflict('La clave es histórica y no permite verificar el contenido. Revisa el movimiento original antes de registrar otra operación.', true)
+      if (fingerprint && rows[0].solicitud_sha256 !== fingerprint) throw idempotencyConflict('La clave ya se usó con un contenido diferente.')
+      return rows[0].respuesta
     }
-    throw error
-  }
+    const result = await run(db)
+    await db.query(
+      'INSERT INTO claves_idempotencia (usuario_id, clave, operacion, respuesta, solicitud_sha256) VALUES ($1, $2, $3, $4, $5)',
+      [userId, key, operation, JSON.stringify(result), fingerprint])
+    return result
+  })
 }
-
-class RetryIdempotent extends Error {}
 
 export interface PageInput { pageSize?: unknown; pageToken?: unknown }
 

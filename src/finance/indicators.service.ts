@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common'
 import type { Pool } from 'pg'
-import { invalid } from '../grpc/errors'
+import { invalid, precondition } from '../grpc/errors'
 import * as v from '../grpc/validation'
 import { DATABASE_POOL, TRANSACTION_SETTINGS } from '../infrastructure/infrastructure.module'
 import type { TransactionSettings } from '../infrastructure/settings'
@@ -11,6 +11,23 @@ const PERIODS: Record<string, Period> = {
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
+const minInt64 = -(1n << 63n)
+const maxInt64 = (1n << 63n) - 1n
+
+function exactInt64(value: string | bigint) {
+  const amount = BigInt(value)
+  if (amount < minInt64 || amount > maxInt64) throw precondition('El resumen excede el rango monetario admitido.')
+  return amount.toString()
+}
+
+export function summaryAmounts(balance: string, reserved: string, income: string, expense: string) {
+  return {
+    totalBalance: exactInt64(balance), reserved: exactInt64(reserved),
+    freeBalance: exactInt64(BigInt(balance) - BigInt(reserved)),
+    income: exactInt64(income), expense: exactInt64(expense),
+    net: exactInt64(BigInt(income) - BigInt(expense)),
+  }
+}
 const monthStart = (year: number, month: number) => {
   const index = year * 12 + month - 1
   return `${Math.floor(index / 12)}-${pad((index % 12) + 1)}-01`
@@ -80,10 +97,9 @@ export class IndicatorsService {
 
     const t = totals.rows[0]
     return {
-      totalBalance: t.saldo, reserved: t.reservado, freeBalance: String(Number(t.saldo) - Number(t.reservado)),
-      income: t.ingresos, expense: t.gastos, net: String(Number(t.ingresos) - Number(t.gastos)),
-      points: chart.rows.map(row => ({ date: row.d, balance: row.saldo, income: row.ingresos, expense: row.gastos, savings: row.reservado })),
-      expensesByCategory: byCategory.rows.map(row => ({ categoryId: row.categoria_id, amount: row.monto })),
+      ...summaryAmounts(t.saldo, t.reservado, t.ingresos, t.gastos),
+      points: chart.rows.map(row => ({ date: row.d, balance: exactInt64(row.saldo), income: exactInt64(row.ingresos), expense: exactInt64(row.gastos), savings: exactInt64(row.reservado) })),
+      expensesByCategory: byCategory.rows.map(row => ({ categoryId: row.categoria_id, amount: exactInt64(row.monto) })),
       pendingCommitments: Number(t.pendientes), overdueCommitments: Number(t.vencidos),
     }
   }
